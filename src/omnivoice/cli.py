@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+import sys
 from collections.abc import Callable
+from pathlib import Path
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.patch_stdout import patch_stdout
+from prompt_toolkit.shortcuts import clear
 
 from omnivoice.interaction import InteractionController, RequestState
 from omnivoice.models import ModelRegistry, ModelSelectionError
@@ -31,8 +36,22 @@ HELP = """Commands:
   /context inspect  Show the last captured context as JSON
   /context clear    Forget the last captured context
   /cancel        Cancel the active request
+  /clear         Clear the terminal display and keep the current chat
   /quit          Shut down OmniVoice
 """
+
+
+async def clear_terminal() -> None:
+    if sys.platform != "win32":
+        clear()
+        return
+
+    # The generic screen erase can leave the old output in Windows scrollback.
+    # Use the same console clear that the user gets from cls in Command Prompt.
+    cmd = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cmd.exe"
+    process = await asyncio.create_subprocess_exec(str(cmd), "/d", "/c", "cls")
+    if await process.wait() != 0:
+        raise OSError("cls failed")
 
 
 class CommandDispatcher:
@@ -46,6 +65,8 @@ class CommandDispatcher:
         status: Callable[[str], None],
         write: Callable[[str], None],
         history: ChatHistory | None = None,
+        *,
+        hotkeys: tuple[str, str] | None = None,
     ) -> None:
         self._controller = controller
         self._runtime_status = runtime_status
@@ -53,6 +74,15 @@ class CommandDispatcher:
         self._status = status
         self._write = write
         self._history = history
+        self._hotkeys = hotkeys
+
+    def show_header(self) -> None:
+        model = safe_text(self._models.current_alias or "not configured", multiline=False)
+        fields = [f"Model: {model}"]
+        if self._hotkeys is not None:
+            dictation, agent = self._hotkeys
+            fields.extend((f"Dictate: {dictation.title()}", f"Agent: {agent.title()}"))
+        self._write("  ·  ".join(fields) + "\n/help for commands  ·  /chat history to replay\n")
 
     async def dispatch(self, line: str) -> bool:
         """Handle one normalized line; return false when the console should exit."""
@@ -86,6 +116,13 @@ class CommandDispatcher:
             self._status("Usage: /context [on|off|inspect|clear]")
         elif line == "/cancel":
             self._controller.cancel()
+        elif line == "/clear":
+            try:
+                await clear_terminal()
+            except (OSError, NotImplementedError):
+                self._status("Could not clear the terminal in this console.")
+            else:
+                self.show_header()
         elif line == "/quit":
             return False
         elif line.startswith("/"):
@@ -227,6 +264,8 @@ class Console:
         runtime_status: Callable[[], str],
         models: ModelRegistry,
         history: ChatHistory | None = None,
+        *,
+        hotkeys: tuple[str, str] | None = None,
     ) -> None:
         """Read and dispatch slash commands until the user requests shutdown."""
 
@@ -237,8 +276,9 @@ class Console:
             self.status,
             lambda text: print(text, end=""),
             history,
+            hotkeys=hotkeys,
         )
-        self.status("Ready. Use /help for commands.")
+        dispatcher.show_header()
         with patch_stdout():
             if history is not None and history.healthy and history.active is not None:
                 history.busy = True

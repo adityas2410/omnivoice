@@ -34,7 +34,8 @@ class FakeController:
 
 
 def make_dispatcher(
-    *, state: RequestState = RequestState.IDLE, configured: bool = True
+    *, state: RequestState = RequestState.IDLE, configured: bool = True,
+    hotkeys: tuple[str, str] | None = None,
 ) -> tuple[CommandDispatcher, ModelRegistry, list[str], list[str]]:
     config = (
         AgentConfig(
@@ -56,6 +57,7 @@ def make_dispatcher(
         models,
         statuses.append,
         writes.append,
+        hotkeys=hotkeys,
     )
     return dispatcher, models, statuses, writes
 
@@ -183,6 +185,35 @@ async def test_quit_stops_dispatch_loop() -> None:
     assert not await dispatcher.dispatch("/quit")
 
 
+async def test_clear_uses_windows_cls_and_keeps_prompt_running(monkeypatch) -> None:
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import omnivoice.cli as cli
+
+    process = SimpleNamespace(wait=AsyncMock(return_value=0))
+    launch = AsyncMock(return_value=process)
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(cli.asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    dispatcher, models, statuses, writes = make_dispatcher(
+        hotkeys=("ctrl+alt+space", "ctrl+alt+shift+space")
+    )
+    models.select("ollama-local")
+
+    assert await dispatcher.dispatch("/clear")
+    launch.assert_awaited_once_with(
+        str(Path(r"C:\Windows") / "System32" / "cmd.exe"), "/d", "/c", "cls"
+    )
+    process.wait.assert_awaited_once()
+    assert not statuses
+    assert writes == [
+        "Model: ollama-local  ·  Dictate: Ctrl+Alt+Space  ·  Agent: Ctrl+Alt+Shift+Space\n"
+        "/help for commands  ·  /chat history to replay\n"
+    ]
+
+
 async def test_chat_commands_replay_and_keep_model_selection(tmp_path):
     from omnivoice.history import ChatHistory
     from omnivoice.actions import ActionPlan, InsertTextAction
@@ -269,6 +300,7 @@ async def test_console_restores_full_history_before_prompt_at_latest(tmp_path, m
             async def prompt_async(self, label):
                 prompts.append(label)
                 output = capsys.readouterr().out
+                assert output.startswith("Model: groq-fast  ·  Dictate: Ctrl+Alt+Space")
                 assert output.index("earlier message") < output.index("latest message")
                 assert output.rstrip().endswith("Result: rejected [rejected]")
                 assert not history.busy
@@ -276,7 +308,10 @@ async def test_console_restores_full_history_before_prompt_at_latest(tmp_path, m
         monkeypatch.setattr(cli, "PromptSession", FakePrompt)
         monkeypatch.setattr(cli, "patch_stdout", nullcontext)
         dispatcher, models, _, _ = make_dispatcher()
-        await cli.Console().run(dispatcher._controller, lambda: "ready", models, history)
+        await cli.Console().run(
+            dispatcher._controller, lambda: "ready", models, history,
+            hotkeys=("ctrl+alt+space", "ctrl+alt+shift+space"),
+        )
         assert prompts == ["omnivoice [New chat]> "]
     finally:
         await history.close()

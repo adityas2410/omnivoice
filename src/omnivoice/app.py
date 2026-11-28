@@ -257,6 +257,8 @@ async def run(args: argparse.Namespace) -> int:
                 f"dictation_hotkey={dictation_spec.display_name}",
                 f"agent_hotkey={agent_spec.display_name}",
                 f"config={config_description}",
+                f"provider_credentials={default_credentials_path()}",
+                f"model_diagnostics={diagnostics_path if diagnostics_handler is not None else 'unavailable'}",
                 stt_status,
                 tts_status,
                 microphone_status,
@@ -283,23 +285,6 @@ async def run(args: argparse.Namespace) -> int:
         except SpeechError as exc:
             console.status(f"Status speech unavailable: {exc}")
         _start_hotkeys(hotkeys)
-        console.status(f"Configuration: {config_description}")
-        console.status(f"Provider credentials: {default_credentials_path()}")
-        if diagnostics_handler is not None:
-            console.status(f"Model diagnostics: {diagnostics_path} (metadata only).")
-        console.status(f"Dictation hotkey: {dictation_spec.display_name}")
-        console.status(f"Agent hotkey: {agent_spec.display_name}")
-        context_state = "enabled" if controller.context_enabled else "disabled"
-        console.status(
-            f"UI context: {context_state} (worker={context_service.health})."
-        )
-        selection = models.snapshot()
-        if selection is None:
-            console.status("Agent model: not configured.")
-        else:
-            console.status(
-                f"Agent model: {selection.alias} ({selection.selector}) [default]."
-            )
         if stt is not None and not stt.readiness.ready:
             console.status(
                 "Local transcription is not ready. Run 'omnivoice speech setup'."
@@ -309,6 +294,7 @@ async def run(args: argparse.Namespace) -> int:
             runtime_status,
             models,
             history,
+            hotkeys=(dictation_spec.display_name, agent_spec.display_name),
         )
         return 0
     finally:
