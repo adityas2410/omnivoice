@@ -200,20 +200,22 @@ async def test_chat_commands_replay_and_keep_model_selection(tmp_path):
         assert second != first and history.active.name == "CV editing"
         await dispatcher.dispatch("/chat rename Updated CV")
         assert history.active.name == "Updated CV"
-        await dispatcher.dispatch("/chat inspect " + first)
+        await dispatcher.dispatch("/chat history " + first)
         assert history.active.id == second
         assert "You:\nhello" in "".join(writes)
-        assert "AI:\nInsert text:\nreply" in "".join(writes)
+        assert "AI:\nInserted:\nreply" in "".join(writes)
         await dispatcher.dispatch("/chat open " + first[:8])
         assert history.active.id == first
-        assert "Result: completed" in writes[-1]
+        assert writes[-1].endswith("Inserted:\nreply\n")
         assert models.current_alias == "groq-fast"
         await dispatcher.dispatch("/chats")
         assert "Updated CV" in "".join(writes)
         await dispatcher.dispatch("/chat delete " + first)
         assert history.active.id == second
-        await dispatcher.dispatch("/chat inspect")
+        await dispatcher.dispatch("/chat history")
         assert "No messages yet." in writes[-1]
+        await dispatcher.dispatch("/chat inspect")
+        assert "history [ID]" in statuses[-1]
     finally:
         await history.close()
 
@@ -227,7 +229,7 @@ async def test_chat_busy_guards_and_picker_cancellation(tmp_path, monkeypatch):
     dispatcher._history = history
     try:
         first = history.active.id
-        for command in ["/chat new x", "/chat open", "/chat inspect", "/chat rename x", "/chat delete " + first, "/chat retry"]:
+        for command in ["/chat new x", "/chat open", "/chat history", "/chat rename x", "/chat delete " + first, "/chat retry"]:
             await dispatcher.dispatch(command)
             assert "Busy" in statuses[-1]
         await dispatcher.dispatch("/chats")
@@ -268,7 +270,7 @@ async def test_console_restores_full_history_before_prompt_at_latest(tmp_path, m
                 prompts.append(label)
                 output = capsys.readouterr().out
                 assert output.index("earlier message") < output.index("latest message")
-                assert output.rstrip().endswith("completed actions: 0")
+                assert output.rstrip().endswith("Result: rejected [rejected]")
                 assert not history.busy
                 return "/quit"
         monkeypatch.setattr(cli, "PromptSession", FakePrompt)
@@ -276,5 +278,28 @@ async def test_console_restores_full_history_before_prompt_at_latest(tmp_path, m
         dispatcher, models, _, _ = make_dispatcher()
         await cli.Console().run(dispatcher._controller, lambda: "ready", models, history)
         assert prompts == ["omnivoice [New chat]> "]
+    finally:
+        await history.close()
+
+
+async def test_chat_listing_labels_ids_dates_and_guides_timestamp_mistake(tmp_path):
+    from omnivoice.history import ChatHistory
+    history = ChatHistory(tmp_path / "history.sqlite3")
+    await history.start()
+    dispatcher, _, statuses, writes = make_dispatcher()
+    dispatcher._history = history
+    try:
+        session = history.active
+        await dispatcher.dispatch("/chats")
+        output = "".join(writes)
+        assert "CHAT ID" in output and "CREATED (LOCAL)" in output
+        assert "LAST ACTIVITY (LOCAL)" in output and "LATEST REQUEST" in output
+        assert "Active" in output and "empty chats use their creation time" in output
+        assert f"/chat delete {session.id[:8]}" in output
+        await dispatcher.dispatch("/chat delete " + session.created_at)
+        assert "CHAT ID column" in statuses[-1] and "not a timestamp" in statuses[-1]
+        assert (await history.list_sessions())[0].id == session.id
+        await dispatcher.dispatch("/chat delete " + session.id[:8])
+        assert history.active.id != session.id
     finally:
         await history.close()

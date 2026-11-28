@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.key_binding import KeyBindings
@@ -11,6 +12,35 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.widgets import TextArea
 
 from omnivoice.history import ChatHistory, ChatSession, render_turn, safe_text
+
+
+def display_timestamp(value: str) -> str:
+    """Show saved UTC timestamps in the computer's local time, with an offset."""
+    try:
+        return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
+    except ValueError:
+        return safe_text(value, multiline=False)
+
+
+def session_listing(sessions: list[ChatSession], active_id: str | None) -> str:
+    headers = ("CHAT ID", "NAME", "STATUS", "CREATED (LOCAL)", "LAST ACTIVITY (LOCAL)", "LATEST REQUEST")
+    rows = [headers] + [(
+        s.id[:8], safe_text(s.name, multiline=False), "Active" if s.id == active_id else "",
+        display_timestamp(s.created_at), display_timestamp(s.updated_at),
+        safe_text(s.preview, multiline=False),
+    ) for s in sessions]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(headers))]
+    lines = [" | ".join(value.ljust(widths[i]) for i, value in enumerate(row)).rstrip() for row in rows]
+    lines.insert(1, "-+-".join("-" * width for width in widths))
+    if not sessions:
+        lines.append("No saved chats.")
+    lines.extend([
+        "Last activity tracks AI requests; empty chats use their creation time.",
+        "Use CHAT ID to open or delete a chat, not a timestamp.",
+    ])
+    if sessions:
+        lines.append(f"Example: /chat open {sessions[0].id[:8]}   /chat delete {sessions[0].id[:8]}")
+    return "\n".join(lines) + "\n"
 
 
 async def replay(history: ChatHistory, session: ChatSession, write: Callable[[str], None]) -> None:
@@ -61,7 +91,7 @@ class SessionPicker:
             start = max(0, self.index - 7)
             return "\n".join(
                 ("> " if i == self.index else "  ") +
-                f"{safe_text(s.name, multiline=False)} [{s.id[:8]}] {s.updated_at}  {safe_text(s.preview, multiline=False)}"
+                f"{safe_text(s.name, multiline=False)} [ID: {s.id[:8]}] Last activity: {display_timestamp(s.updated_at)}  {safe_text(s.preview, multiline=False)}"
                 for i, s in enumerate(matches[start:start + 10], start)
             )
 

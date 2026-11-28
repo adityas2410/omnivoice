@@ -78,28 +78,34 @@ def turn_messages(turn: dict[str, Any]) -> list[ModelMessage]:
 def render_turn(turn: dict[str, Any]) -> str:
     """One renderer for live results and full transcript replay."""
     lines = [f"\nYou:\n{safe_text(turn['request'])}"]
+    completed = turn["status"] == "completed"
     if turn["selected_text"] is not None:
         lines.append(f"Selected context:\n{safe_text(turn['selected_text'])}")
     if turn["plan_json"] is not None:
         plan = ActionPlan.model_validate_json(turn["plan_json"])
-        lines.append("AI:")
+        lines.append("AI:" if completed else "AI proposal:")
         for action in plan.actions:
             if action.type == "shortcut":
-                lines.append("Shortcut: " + safe_text("+".join(action.keys)))
+                label = "Pressed" if completed else "Shortcut"
+                lines.append(f"{label}: " + safe_text("+".join(action.keys)))
             else:
-                label = "Replace selection" if action.type == "replace_selection" else "Insert text"
+                if action.type == "replace_selection":
+                    label = "Replaced selection with" if completed else "Replacement text"
+                else:
+                    label = "Inserted" if completed else "Text to insert"
                 lines.append(f"{label}:\n{safe_text(action.text)}")
-        if plan.spoken_summary:
-            lines.append("Summary: " + safe_text(plan.spoken_summary))
         if not plan.actions:
             lines.append("No permitted actions proposed.")
-    result = turn["status"]
-    if turn["possibly_partial"]:
-        result += " (possibly partial input)"
-    if turn["failure_category"]:
-        result += f" [{turn['failure_category']}]"
-    lines.append(f"Result: {safe_text(result)}; completed actions: {safe_text(str(turn['completed_actions']))}\n")
-    return "\n".join(lines)
+    if not completed:
+        result = turn["status"]
+        if turn["possibly_partial"]:
+            result += " (some input may have been sent)"
+        if turn["failure_category"]:
+            result += f" [{turn['failure_category']}]"
+        if turn["completed_actions"]:
+            result += f". Actions completed before stopping: {turn['completed_actions']}"
+        lines.append(f"Result: {safe_text(result)}")
+    return "\n".join(lines) + "\n"
 
 
 class ChatHistory:
@@ -255,8 +261,10 @@ class ChatHistory:
     def _resolve(self, prefix: str) -> sqlite3.Row:
         # Match in Python so SQL wildcard input cannot select unrelated sessions.
         rows = [r for r in self._db().execute("SELECT * FROM sessions") if r["id"].startswith(prefix)] if len(prefix) >= 8 else []
-        if len(rows) != 1:
-            raise HistoryError("Unknown or ambiguous chat ID; use /chats and at least eight ID characters.")
+        if len(rows) > 1:
+            raise HistoryError("That chat ID is ambiguous. Use more characters from the CHAT ID column in /chats.")
+        if not rows:
+            raise HistoryError("No chat matches that ID. Copy the CHAT ID column from /chats, not a timestamp. Usage: /chat delete CHAT_ID or /chat open CHAT_ID.")
         return rows[0]
 
     async def resolve(self, prefix: str) -> ChatSession:

@@ -10,7 +10,7 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from omnivoice.interaction import InteractionController, RequestState
 from omnivoice.models import ModelRegistry, ModelSelectionError
 from omnivoice.history import ChatHistory, HistoryError, safe_text
-from omnivoice.chat_ui import SessionPicker, replay
+from omnivoice.chat_ui import SessionPicker, replay, session_listing
 
 
 HELP = """Commands:
@@ -18,7 +18,7 @@ HELP = """Commands:
   /chat new [NAME]  Create and select a chat
   /chat open [ID]   Pick or resume a chat and show its full conversation
   /chat rename NAME  Rename the active chat
-  /chat inspect [ID]  Show a full conversation without switching
+  /chat history [ID]  Replay this chat's full conversation, or another chat by ID
   /chat delete ID    Delete a chat and its history
   /chat retry        Retry unavailable chat storage
   /help          Show this help
@@ -110,9 +110,7 @@ class CommandDispatcher:
             history.busy = True
         try:
             if listing:
-                for session in await history.list_sessions():
-                    marker = " *" if history.active and session.id == history.active.id else ""
-                    self._write(f"{session.id[:8]}  {safe_text(session.name, multiline=False)}{marker}  {session.updated_at}  {safe_text(session.preview, multiline=False)}\n")
+                self._write(session_listing(await history.list_sessions(), history.active.id if history.active else None))
                 return
             _, _, args = line.partition(" ")
             command, _, argument = args.partition(" ")
@@ -140,10 +138,10 @@ class CommandDispatcher:
                     self._status("Chat deleted.")
                     return
                 session = history.active
-            elif command == "inspect":
+            elif command == "history":
                 session = await history.resolve(argument) if argument else history.active
             else:
-                self._status("Usage: /chats or /chat new [NAME]|open [ID]|rename NAME|inspect [ID]|delete ID|retry")
+                self._status("Usage: /chats or /chat new [NAME]|open [ID]|rename NAME|history [ID]|delete ID|retry")
                 return
             if session is not None:
                 await replay(history, session, self._write)
